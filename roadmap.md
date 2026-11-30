@@ -1,5 +1,7 @@
 # Copilot
 - [x] Conversas por assunto privadas e persistidas na conta.
-- [ ] Assistente com consultas, relatórios e alterações confirmadas e autorizadas.
-- [ ] Chat com histórico, navegação por conversa e entrada por voz quando disponível.
-- [ ] Testes de permissões e confirmação; verificação autenticada e em telas menores.
+- [ ] Consultar funcionários, documentos, tarefas e estoque com ferramentas reais e RLS.
+- [ ] Criar, editar e excluir registros autorizados somente após confirmação explícita.
+- [ ] Reverificar permissões e propriedade no momento da confirmação.
+- [ ] Testar regras de autorização e o fluxo autenticado de consulta e alteração.
+- [ ] Chat com entrada por voz quando disponível.
