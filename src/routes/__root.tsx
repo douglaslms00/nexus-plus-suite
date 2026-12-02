@@ -1,23 +1,15 @@
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { registerAppServiceWorker } from "@/lib/pwa-register";
-import {
-  Outlet,
-  Link,
-  createRootRouteWithContext,
-  useRouter,
-  HeadContent,
-  Scripts,
-} from "@tanstack/react-router";
+import { Outlet, Link, createRootRouteWithContext, useRouter, HeadContent, Scripts } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
-
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { supabase } from "@/integrations/supabase/client";
 import { Toaster } from "@/components/ui/sonner";
 import { SessionInactivityGuard } from "@/components/SessionInactivityGuard";
-import type { QueryClient } from "@tanstack/react-query";
-import { PersistQueryClientProvider, useQueryClient } from "@tanstack/react-query-persist-client";
+import { QueryClient, useQueryClient } from "@tanstack/react-query";
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 
 function NotFoundComponent() {
   return (
@@ -26,9 +18,7 @@ function NotFoundComponent() {
         <h1 className="text-5xl font-bold text-foreground">404</h1>
         <h2 className="mt-4 text-xl font-semibold">Página não encontrada</h2>
         <p className="mt-2 text-sm text-muted-foreground">A página que você procura não existe.</p>
-        <Link to="/" className="mt-6 inline-flex rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">
-          Voltar ao início
-        </Link>
+        <Link to="/" className="mt-6 inline-flex rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">Voltar ao início</Link>
       </div>
     </div>
   );
@@ -43,9 +33,7 @@ function ErrorComponent({ error: rawError, reset }: { error: unknown; reset: () 
       <div className="max-w-md text-center">
         <h1 className="text-xl font-semibold">Algo deu errado</h1>
         <p className="mt-2 text-sm text-muted-foreground">Ocorreu um erro inesperado. Tente novamente.</p>
-        <button onClick={() => { router.invalidate(); reset(); }} className="mt-6 rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">
-          Tentar novamente
-        </button>
+        <button onClick={() => { router.invalidate(); reset(); }} className="mt-6 rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">Tentar novamente</button>
       </div>
     </div>
   );
@@ -95,8 +83,6 @@ function AuthListener() {
         void router.navigate({ to: "/auth", replace: true, search: { expired: undefined, reset: undefined } });
         return;
       }
-      // Não invalida todos os dados em TOKEN_REFRESHED/INITIAL_SESSION.
-      // Isso evita dezenas de requisições repetidas a cada renovação de token.
       if (event === "SIGNED_IN" || event === "USER_UPDATED") {
         void router.invalidate();
         void queryClient.invalidateQueries({ predicate: (q) => {
@@ -112,9 +98,7 @@ function AuthListener() {
 
 let persister: ReturnType<typeof createSyncStoragePersister> | undefined;
 function getPersister() {
-  if (!persister) {
-    persister = createSyncStoragePersister({ storage: window.localStorage, key: "gestaopro-offline-cache", throttleTime: 5000 });
-  }
+  if (!persister) persister = createSyncStoragePersister({ storage: window.localStorage, key: "gestaopro-offline-cache", throttleTime: 5000 });
   return persister;
 }
 
@@ -124,12 +108,7 @@ function RootComponent() {
   return (
     <PersistQueryClientProvider
       client={queryClient}
-      persistOptions={{
-        persister: getPersister(),
-        maxAge: 1000 * 60 * 60 * 24,
-        buster: "v2",
-        dehydrateOptions: { shouldDehydrateQuery: (q) => q.state.status === "success" },
-      }}
+      persistOptions={{ persister: getPersister(), maxAge: 1000 * 60 * 60 * 24, buster: "v2", dehydrateOptions: { shouldDehydrateQuery: (q) => q.state.status === "success" } }}
     >
       <AuthListener />
       <SessionInactivityGuard />

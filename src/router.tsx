@@ -26,7 +26,7 @@ function DefaultNotFound() {
     <div className="flex min-h-[60vh] items-center justify-center px-4">
       <div className="max-w-md text-center">
         <h1 className="text-5xl font-bold">404</h1>
-        <p class="mt-2 text-sm text-muted-foreground">A página que você procura não existe ou foi movida.</p>
+        <p className="mt-2 text-sm text-muted-foreground">A página que você procura não existe ou foi movida.</p>
         <div className="mt-5 flex gap-2 justify-center">
           <button onClick={() => router.history.back()} className="rounded-md border px-4 py-2 text-sm">Voltar</button>
           <a href="/" className="rounded-md border px-4 py-2 text-sm">Ir para o início</a>

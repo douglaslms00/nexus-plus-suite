@@ -1,6 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ExternalLink, Loader2, Receipt } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,14 +18,9 @@ function PrestacaoPage() {
 
   const acessarPrestaContas = () => {
     setLoading(true);
-    // Nunca coloque tokens de acesso/refresh na URL: a URL pode ficar em logs,
-    // histórico do navegador e ferramentas de análise. O sistema externo deve
-    // usar uma integração segura própria (por exemplo, um portal autenticado).
     window.open("https://prestacontasms.lovable.app/auth", "_blank", "noopener,noreferrer");
     setLoading(false);
   };
-
-  useEffect(() => {}, []);
 
   return (
     <div className="flex h-[80vh] items-center justify-center p-4">
