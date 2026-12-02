@@ -14,9 +14,31 @@ import { canResolveCopilotAction } from "@/lib/copilot-action-policy";
 import type { Json } from "@/integrations/supabase/types";
 
 type StoredMessage = { role: "user" | "assistant"; parts: { type: "text"; text: string }[] };
+type CopilotAttachment = { filename: string; mediaType: string; dataUrl: string };
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 
 function storedMessage(role: "user" | "assistant", text: string): StoredMessage {
   return { role, parts: [{ type: "text", text }] };
+}
+
+function normalizedAttachmentType(file: CopilotAttachment): "image" | "pdf" | "text" {
+  const extension = file.filename.split(".").pop()?.toLowerCase();
+  if (file.mediaType.startsWith("image/") && ["jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "heif"].includes(extension ?? "")) return "image";
+  if (extension === "pdf" && file.mediaType === "application/pdf") return "pdf";
+  if (extension === "txt" && ["text/plain", "application/octet-stream"].includes(file.mediaType)) return "text";
+  if (extension === "csv" && ["text/csv", "application/csv", "application/vnd.ms-excel", "text/plain", "application/octet-stream"].includes(file.mediaType)) return "text";
+  throw new Error("Envie imagem, PDF, TXT ou CSV válido.");
+}
+
+function attachmentPayload(file: CopilotAttachment): string {
+  const match = /^data:[^;,]+;base64,([A-Za-z0-9+/]*={0,2})$/.exec(file.dataUrl);
+  if (!match) throw new Error("Não foi possível ler um dos anexos. Selecione-o novamente.");
+  const payload = match[1];
+  if (!payload) throw new Error("Um dos anexos está vazio.");
+  const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
+  const size = Math.floor((payload.length * 3) / 4) - padding;
+  if (size > MAX_ATTACHMENT_BYTES) throw new Error("Cada anexo pode ter até 5 MB.");
+  return payload;
 }
 
 async function saveAssistantMessage(
@@ -41,7 +63,7 @@ export const askCopilot = createServerFn({ method: "POST" })
       threadId: z.string().uuid(),
       text: z.string().trim().max(4000),
       files: z.array(z.object({
-        filename: z.string().max(200),
+        filename: z.string().min(1).max(200),
         mediaType: z.string().max(120),
         dataUrl: z.string().startsWith("data:").max(8_000_000),
       })).max(4).default([]),
@@ -49,6 +71,12 @@ export const askCopilot = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
+    // Validate file names, MIME types and decoded byte sizes before persisting any message.
+    const attachmentTypes = data.files.map((file) => {
+      normalizedAttachmentType(file);
+      attachmentPayload(file);
+      return normalizedAttachmentType(file);
+    });
     const { data: thread, error: threadError } = await supabase
       .from("copilot_threads").select("id,title,user_id")
       .eq("id", data.threadId).eq("user_id", userId).maybeSingle();
@@ -91,20 +119,25 @@ export const askCopilot = createServerFn({ method: "POST" })
         : { role: "assistant", content: [{ type: "output_text", text: message.content, annotations: [] }] },
     );
 
-    // Anexos vão apenas na mensagem atual (não são guardados no histórico).
+    // Os bytes dos anexos são usados somente nesta chamada; o histórico guarda apenas os nomes.
     const last = input[input.length - 1];
     if (data.files.length && last && "role" in last && last.role === "user") {
-      input[input.length - 1] = {
-        role: "user",
-        content: [
-          { type: "input_text", text: (data.text || "Analise o(s) anexo(s) e resuma as informações relevantes.") },
-          ...data.files.map((f) =>
-            f.mediaType.startsWith("image/")
-              ? ({ type: "input_image", image_url: f.dataUrl, detail: "auto" } as const)
-              : ({ type: "input_file", file_data: f.dataUrl, filename: f.filename } as const),
-          ),
-        ],
-      };
+      const content: Extract<ResponsesInputItem, { role: "user" }>['content'] extends infer C ? C extends readonly unknown[] ? unknown[] : never : never = [
+        { type: "input_text", text: data.text || "Analise o(s) anexo(s) e resuma as informações relevantes." },
+      ];
+      data.files.forEach((file, index) => {
+        const kind = attachmentTypes[index];
+        if (kind === "image") {
+          content.push({ type: "input_image", image_url: file.dataUrl, detail: "auto" });
+        } else if (kind === "pdf") {
+          content.push({ type: "input_file", file_data: file.dataUrl, filename: file.filename });
+        } else {
+          const payload = attachmentPayload(file);
+          const text = Buffer.from(payload, "base64").toString("utf8");
+          content.push({ type: "input_text", text: `Conteúdo do arquivo ${file.filename}:\n${text}` });
+        }
+      });
+      input[input.length - 1] = { role: "user", content } as ResponsesInputItem;
     }
 
     const { generateResponse, GatewayError, PaymentRequiredError, RateLimitError } = await import("@lovable.dev/ai-gateway");
@@ -161,7 +194,7 @@ export const askCopilot = createServerFn({ method: "POST" })
     await saveAssistantMessage(supabase, thread.id, userId, answer);
     await supabase.from("copilot_threads").update({
       updated_at: new Date().toISOString(),
-      ...(thread.title === "Nova conversa" ? { title: data.text.slice(0, 60) } : {}),
+      ...(thread.title === "Nova conversa" ? { title: (data.text || `Anexo: ${data.files[0]?.filename ?? "arquivo"}`).slice(0, 60) } : {}),
     }).eq("id", thread.id);
     return { ok: true, preparedActions };
   });

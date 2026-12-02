@@ -2,14 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { ArrowLeft, Check, ShieldCheck, X } from "lucide-react";
+import { ArrowLeft, Check, ShieldCheck, X, Paperclip } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { askCopilot, resolveCopilotAction } from "@/lib/copilot.functions";
 import { Conversation, ConversationContent, ConversationEmptyState, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { PromptInput, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
-import { Paperclip } from "lucide-react";
+import { Shimmer } from "@/components/ai-elements/shimmer";
+import { Button } from "@/components/ui/button";
+
+export const Route = createFileRoute("/_authenticated/copilot/$threadId")({ component: ThreadPage });
+
+type Stored = { role: "user" | "assistant"; parts: { type: "text"; text: string }[] };
 
 function AttachmentChips() {
   const att = usePromptInputAttachments();
@@ -18,9 +23,9 @@ function AttachmentChips() {
     <div className="flex flex-wrap gap-2 px-3 pt-3">
       {att.files.map((f) => (
         <span key={f.id} className="flex max-w-56 items-center gap-1 rounded-md border bg-muted px-2 py-1 text-xs">
-          {f.mediaType?.startsWith("image/") ? <img src={f.url} alt="" className="h-6 w-6 shrink-0 rounded object-cover" /> : <Paperclip className="h-3.5 w-3.5 shrink-0" />}
+          {f.mediaType?.startsWith("image/") ? <img src={f.url} alt={`Prévia de ${f.filename}`} className="h-6 w-6 shrink-0 rounded object-cover" /> : <Paperclip className="h-3.5 w-3.5 shrink-0" />}
           <span className="min-w-0 truncate">{f.filename}</span>
-          <button type="button" className="ml-1 shrink-0 text-muted-foreground hover:text-foreground" onClick={() => att.remove(f.id)} aria-label="Remover anexo">×</button>
+          <button type="button" className="ml-1 shrink-0 text-muted-foreground hover:text-foreground" onClick={() => att.remove(f.id)} aria-label={`Remover anexo ${f.filename}`}>×</button>
         </span>
       ))}
     </div>
@@ -35,12 +40,6 @@ function AttachButton() {
     </Button>
   );
 }
-import { Shimmer } from "@/components/ai-elements/shimmer";
-import { Button } from "@/components/ui/button";
-
-export const Route = createFileRoute("/_authenticated/copilot/$threadId")({ component: ThreadPage });
-
-type Stored = { role: "user" | "assistant"; parts: { type: "text"; text: string }[] };
 
 function ThreadPage() {
   const { threadId } = Route.useParams();
@@ -179,16 +178,20 @@ function ThreadChat({ threadId }: { threadId: string }) {
       </Conversation>
       <div className="mx-auto w-full max-w-3xl p-3">
         <PromptInput
-          accept="image/*,application/pdf,.txt,.csv"
+          accept="image/*,application/pdf,text/plain,text/csv,application/csv,application/vnd.ms-excel,.pdf,.txt,.csv"
           multiple
           maxFiles={4}
           maxFileSize={5 * 1024 * 1024}
-          onError={(e) => toast.error(e.code === "max_file_size" ? "Arquivo maior que 5 MB." : e.code === "accept" ? "Envie imagem, PDF, TXT ou CSV." : "Máximo de 4 anexos.")}
+          onError={(e) => toast.error(e.code === "max_file_size" ? "Cada anexo pode ter até 5 MB." : e.code === "accept" ? "Envie imagem, PDF, TXT ou CSV." : "Máximo de 4 anexos.")}
           onSubmit={(msg) => {
             const t = msg.text.trim();
             const files = (msg.files ?? [])
               .filter((f) => typeof f.url === "string" && f.url.startsWith("data:"))
-              .map((f) => ({ filename: f.filename ?? "arquivo", mediaType: f.mediaType ?? "application/octet-stream", dataUrl: f.url }));
+              .map((f) => ({ filename: f.filename ?? "arquivo", mediaType: f.mediaType ?? "application/octet-stream", dataUrl: f.url! }));
+            if (files.length !== (msg.files ?? []).length) {
+              toast.error("Não foi possível ler um dos anexos. Remova-o e selecione-o novamente.");
+              return;
+            }
             if ((!t && !files.length) || send.isPending) return;
             setText("");
             send.mutate({ text: t, files });
