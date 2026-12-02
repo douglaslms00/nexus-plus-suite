@@ -159,38 +159,41 @@ export const resolveCopilotAction = createServerFn({ method: "POST" })
     if (threadError || !thread) throw new Error("Conversa não encontrada.");
 
     if (data.decision === "cancel") {
-      const { error: cancelError } = await supabase.from("copilot_actions")
+      const { data: cancelled, error: cancelError } = await supabase.from("copilot_actions")
         .update({ status: "cancelled", result: { cancelada: true } })
-        .eq("id", action.id).eq("status", "pending");
-      if (cancelError) throw new Error("Não foi possível cancelar a alteração.");
+        .eq("id", action.id).eq("status", "pending").select("id").maybeSingle();
+      if (cancelError || !cancelled) throw new Error("Esta alteração já foi processada e não pode ser cancelada.");
       await saveAssistantMessage(supabase, thread.id, userId, `Alteração cancelada. ${action.summary}`);
       return { ok: true, message: "Alteração cancelada." };
     }
 
     const { data: locked, error: lockError } = await supabase.from("copilot_actions")
-      .update({ status: "processing" }).eq("id", action.id).eq("status", "pending").select("id").maybeSingle();
-    if (lockError || !locked) {
-      console.error("copilot action lock", lockError, { actionId: action.id, found: !!locked });
-      throw new Error("Esta alteração já está sendo processada.");
-    }
+      .update({ status: "executing" }).eq("id", action.id).eq("status", "pending").select("id").maybeSingle();
+    if (lockError || !locked) throw new Error("Esta alteração já está sendo processada.");
 
+    let executed: Awaited<ReturnType<typeof applyCopilotAction>>;
     try {
-      const executed = await applyCopilotAction(supabase, userId, action.tool_name, action.arguments);
-      const { error: confirmError } = await supabase.from("copilot_actions").update({
-        status: "confirmed",
-        result: executed.result as Json,
-      }).eq("id", action.id).eq("status", "processing");
-      if (confirmError) throw new Error("A alteração foi feita, mas o histórico da confirmação não pôde ser salvo.");
-      const message = `Alteração confirmada e concluída. ${executed.summary}`;
-      await saveAssistantMessage(supabase, thread.id, userId, message);
-      await supabase.from("copilot_threads").update({ updated_at: new Date().toISOString() }).eq("id", thread.id);
-      return { ok: true, message };
+      executed = await applyCopilotAction(supabase, userId, action.tool_name, action.arguments);
     } catch (executionError) {
       const message = copilotToolErrorMessage(executionError);
       await supabase.from("copilot_actions").update({
         status: "failed",
         result: { erro: message },
-      }).eq("id", action.id).eq("status", "processing");
+      }).eq("id", action.id).eq("status", "executing");
       throw new Error(message);
     }
+
+    const message = `Alteração confirmada e concluída. ${executed.summary}`;
+    const { error: confirmError } = await supabase.from("copilot_actions").update({
+      status: "completed",
+      result: executed.result as Json,
+    }).eq("id", action.id).eq("status", "executing");
+    if (confirmError) return { ok: true, message: `${message} O histórico da ação não pôde ser atualizado.` };
+    try {
+      await saveAssistantMessage(supabase, thread.id, userId, message);
+      await supabase.from("copilot_threads").update({ updated_at: new Date().toISOString() }).eq("id", thread.id);
+    } catch (historyError) {
+      console.error("copilot confirmation history", historyError);
+    }
+    return { ok: true, message };
   });

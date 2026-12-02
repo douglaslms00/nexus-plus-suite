@@ -16,7 +16,7 @@ describe("confirmação de ações do Copilot", () => {
   it("só permite confirmar uma ação pendente, válida e do próprio usuário", () => {
     expect(canResolveCopilotAction(ACTION, "user-1", NOW)).toBe(true);
     expect(canResolveCopilotAction(ACTION, "user-2", NOW)).toBe(false);
-    expect(canResolveCopilotAction({ ...ACTION, status: "confirmed" }, "user-1", NOW)).toBe(false);
+    expect(canResolveCopilotAction({ ...ACTION, status: "completed" }, "user-1", NOW)).toBe(false);
   });
 
   it("não permite confirmar depois do vencimento", () => {
