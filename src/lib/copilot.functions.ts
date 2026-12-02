@@ -37,7 +37,15 @@ async function saveAssistantMessage(
 export const askCopilot = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) =>
-    z.object({ threadId: z.string().uuid(), text: z.string().trim().min(1).max(4000) }).parse(d),
+    z.object({
+      threadId: z.string().uuid(),
+      text: z.string().trim().max(4000),
+      files: z.array(z.object({
+        filename: z.string().max(200),
+        mediaType: z.string().max(120),
+        dataUrl: z.string().startsWith("data:").max(8_000_000),
+      })).max(4).default([]),
+    }).refine((v) => v.text.length > 0 || v.files.length > 0, "Escreva uma mensagem ou anexe um arquivo.").parse(d),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -56,7 +64,10 @@ export const askCopilot = createServerFn({ method: "POST" })
     const { error: insertError } = await supabase.from("copilot_messages").insert({
       thread_id: thread.id,
       user_id: userId,
-      ui_message: storedMessage("user", data.text) as unknown as Json,
+      ui_message: storedMessage("user", [
+        data.text || "Analise o(s) anexo(s).",
+        ...data.files.map((f) => `📎 ${f.filename}`),
+      ].join("\n")) as unknown as Json,
     });
     if (insertError) throw new Error("Não foi possível salvar sua mensagem.");
 
@@ -79,6 +90,22 @@ export const askCopilot = createServerFn({ method: "POST" })
         ? { role: "user", content: message.content }
         : { role: "assistant", content: [{ type: "output_text", text: message.content, annotations: [] }] },
     );
+
+    // Anexos vão apenas na mensagem atual (não são guardados no histórico).
+    const last = input[input.length - 1];
+    if (data.files.length && last && "role" in last && last.role === "user") {
+      input[input.length - 1] = {
+        role: "user",
+        content: [
+          { type: "input_text", text: (data.text || "Analise o(s) anexo(s) e resuma as informações relevantes.") },
+          ...data.files.map((f) =>
+            f.mediaType.startsWith("image/")
+              ? ({ type: "input_image", image_url: f.dataUrl, detail: "auto" } as const)
+              : ({ type: "input_file", file_data: f.dataUrl, filename: f.filename } as const),
+          ),
+        ],
+      };
+    }
 
     const { generateResponse, GatewayError, PaymentRequiredError, RateLimitError } = await import("@lovable.dev/ai-gateway");
     let answer = "";

@@ -8,7 +8,33 @@ import { supabase } from "@/integrations/supabase/client";
 import { askCopilot, resolveCopilotAction } from "@/lib/copilot.functions";
 import { Conversation, ConversationContent, ConversationEmptyState, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
-import { PromptInput, PromptInputFooter, PromptInputSubmit, PromptInputTextarea } from "@/components/ai-elements/prompt-input";
+import { PromptInput, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
+import { Paperclip } from "lucide-react";
+
+function AttachmentChips() {
+  const att = usePromptInputAttachments();
+  if (!att.files.length) return null;
+  return (
+    <div className="flex flex-wrap gap-2 px-3 pt-3">
+      {att.files.map((f) => (
+        <span key={f.id} className="flex max-w-56 items-center gap-1 rounded-md border bg-muted px-2 py-1 text-xs">
+          {f.mediaType?.startsWith("image/") ? <img src={f.url} alt="" className="h-6 w-6 shrink-0 rounded object-cover" /> : <Paperclip className="h-3.5 w-3.5 shrink-0" />}
+          <span className="min-w-0 truncate">{f.filename}</span>
+          <button type="button" className="ml-1 shrink-0 text-muted-foreground hover:text-foreground" onClick={() => att.remove(f.id)} aria-label="Remover anexo">×</button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function AttachButton() {
+  const att = usePromptInputAttachments();
+  return (
+    <Button type="button" variant="ghost" size="sm" onClick={() => att.openFileDialog()} aria-label="Anexar foto ou arquivo">
+      <Paperclip className="mr-1.5 h-4 w-4" /> Anexar
+    </Button>
+  );
+}
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Button } from "@/components/ui/button";
 
@@ -56,8 +82,9 @@ function ThreadChat({ threadId }: { threadId: string }) {
   });
 
   const send = useMutation({
-    mutationFn: (t: string) => ask({ data: { threadId, text: t } }),
-    onMutate: (t) => setPending(t),
+    mutationFn: (v: { text: string; files: { filename: string; mediaType: string; dataUrl: string }[] }) =>
+      ask({ data: { threadId, text: v.text, files: v.files } }),
+    onMutate: (v) => setPending([v.text, ...v.files.map((f) => `📎 ${f.filename}`)].filter(Boolean).join("\n")),
     onSettled: async () => {
       await qc.invalidateQueries({ queryKey: ["copilot-messages", threadId] });
       await qc.invalidateQueries({ queryKey: ["copilot-actions", threadId] });
@@ -152,21 +179,31 @@ function ThreadChat({ threadId }: { threadId: string }) {
       </Conversation>
       <div className="mx-auto w-full max-w-3xl p-3">
         <PromptInput
+          accept="image/*,application/pdf,.txt,.csv"
+          multiple
+          maxFiles={4}
+          maxFileSize={5 * 1024 * 1024}
+          onError={(e) => toast.error(e.code === "max_file_size" ? "Arquivo maior que 5 MB." : e.code === "accept" ? "Envie imagem, PDF, TXT ou CSV." : "Máximo de 4 anexos.")}
           onSubmit={(msg) => {
             const t = msg.text.trim();
-            if (!t || send.isPending) return;
+            const files = (msg.files ?? [])
+              .filter((f) => typeof f.url === "string" && f.url.startsWith("data:"))
+              .map((f) => ({ filename: f.filename ?? "arquivo", mediaType: f.mediaType ?? "application/octet-stream", dataUrl: f.url }));
+            if ((!t && !files.length) || send.isPending) return;
             setText("");
-            send.mutate(t);
+            send.mutate({ text: t, files });
           }}
         >
+          <AttachmentChips />
           <PromptInputTextarea
             ref={inputRef}
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="Ex.: quais materiais estão abaixo do estoque mínimo?"
           />
-          <PromptInputFooter className="justify-end">
-            <PromptInputSubmit status={send.isPending ? "submitted" : undefined} disabled={!text.trim() && !send.isPending} />
+          <PromptInputFooter className="justify-between">
+            <AttachButton />
+            <PromptInputSubmit status={send.isPending ? "submitted" : undefined} disabled={send.isPending} />
           </PromptInputFooter>
         </PromptInput>
       </div>
