@@ -10,6 +10,7 @@ import {
   copilotToolErrorMessage,
   runCopilotTool,
 } from "@/lib/copilot-tools.server";
+import { applyCopilotTrainingAction, COPILOT_TRAINING_TOOL_DEFINITIONS, isCopilotTrainingTool, prepareCopilotTrainingTool } from "@/lib/copilot-training-tools.server";
 import { canResolveCopilotAction } from "@/lib/copilot-action-policy";
 import type { Json } from "@/integrations/supabase/types";
 
@@ -62,23 +63,17 @@ export const askCopilot = createServerFn({ method: "POST" })
     z.object({
       threadId: z.string().uuid(),
       text: z.string().trim().max(4000),
-      files: z.array(z.object({
-        filename: z.string().min(1).max(200),
-        mediaType: z.string().max(120),
-        dataUrl: z.string().startsWith("data:").max(8_000_000),
-      })).max(4).default([]),
+      files: z.array(z.object({ filename: z.string().min(1).max(200), mediaType: z.string().max(120), dataUrl: z.string().startsWith("data:").max(8_000_000) })).max(4).default([]),
     }).refine((v) => v.text.length > 0 || v.files.length > 0, "Escreva uma mensagem ou anexe um arquivo.").parse(d),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    // Validate file names, MIME types and decoded byte sizes before persisting any message.
     const attachmentTypes = data.files.map((file) => {
-      normalizedAttachmentType(file);
+      const kind = normalizedAttachmentType(file);
       attachmentPayload(file);
-      return normalizedAttachmentType(file);
+      return kind;
     });
-    const { data: thread, error: threadError } = await supabase
-      .from("copilot_threads").select("id,title,user_id")
+    const { data: thread, error: threadError } = await supabase.from("copilot_threads").select("id,title,user_id")
       .eq("id", data.threadId).eq("user_id", userId).maybeSingle();
     if (threadError || !thread) throw new Error("Conversa não encontrada.");
 
@@ -90,52 +85,30 @@ export const askCopilot = createServerFn({ method: "POST" })
     const userName = String(profile?.nome ?? "Usuário autenticado").slice(0, 100);
 
     const { error: insertError } = await supabase.from("copilot_messages").insert({
-      thread_id: thread.id,
-      user_id: userId,
-      ui_message: storedMessage("user", [
-        data.text || "Analise o(s) anexo(s).",
-        ...data.files.map((f) => `📎 ${f.filename}`),
-      ].join("\n")) as unknown as Json,
+      thread_id: thread.id, user_id: userId,
+      ui_message: storedMessage("user", [data.text || "Analise o(s) anexo(s).", ...data.files.map((f) => `📎 ${f.filename}`)].join("\n")) as unknown as Json,
     });
     if (insertError) throw new Error("Não foi possível salvar sua mensagem.");
 
-    const { data: rows, error: historyError } = await supabase
-      .from("copilot_messages").select("ui_message").eq("thread_id", thread.id)
-      .order("created_at", { ascending: false }).limit(12);
+    const { data: rows, error: historyError } = await supabase.from("copilot_messages").select("ui_message")
+      .eq("thread_id", thread.id).order("created_at", { ascending: false }).limit(12);
     if (historyError) throw new Error("Não foi possível carregar o histórico da conversa.");
-    const history = (rows ?? []).reverse()
-      .map((row) => row.ui_message as unknown as StoredMessage)
+    const history = (rows ?? []).reverse().map((row) => row.ui_message as unknown as StoredMessage)
       .map((message) => ({ role: message.role, content: message.parts.map((part) => part.text).join("") }));
 
-    const instructions = buildGestaoProAssistantPrompt({
-      userName,
-      roleLabel: access.roleLabel,
-      permissions: access.permissions,
-      currentDate: new Date().toISOString().slice(0, 10),
-    });
-    const input: ResponsesInputItem[] = history.map((message) =>
-      message.role === "user"
-        ? { role: "user", content: message.content }
-        : { role: "assistant", content: [{ type: "output_text", text: message.content, annotations: [] }] },
-    );
+    const instructions = buildGestaoProAssistantPrompt({ userName, roleLabel: access.roleLabel, permissions: access.permissions, currentDate: new Date().toISOString().slice(0, 10) });
+    const input: ResponsesInputItem[] = history.map((message) => message.role === "user"
+      ? { role: "user", content: message.content }
+      : { role: "assistant", content: [{ type: "output_text", text: message.content, annotations: [] }] });
 
-    // Os bytes dos anexos são usados somente nesta chamada; o histórico guarda apenas os nomes.
     const last = input[input.length - 1];
     if (data.files.length && last && "role" in last && last.role === "user") {
-      const content: Extract<ResponsesInputItem, { role: "user" }>['content'] extends infer C ? C extends readonly unknown[] ? unknown[] : never : never = [
-        { type: "input_text", text: data.text || "Analise o(s) anexo(s) e resuma as informações relevantes." },
-      ];
+      const content: any[] = [{ type: "input_text", text: data.text || "Analise o(s) anexo(s) e resuma as informações relevantes." }];
       data.files.forEach((file, index) => {
         const kind = attachmentTypes[index];
-        if (kind === "image") {
-          content.push({ type: "input_image", image_url: file.dataUrl, detail: "auto" });
-        } else if (kind === "pdf") {
-          content.push({ type: "input_file", file_data: file.dataUrl, filename: file.filename });
-        } else {
-          const payload = attachmentPayload(file);
-          const text = Buffer.from(payload, "base64").toString("utf8");
-          content.push({ type: "input_text", text: `Conteúdo do arquivo ${file.filename}:\n${text}` });
-        }
+        if (kind === "image") content.push({ type: "input_image", image_url: file.dataUrl, detail: "auto" });
+        else if (kind === "pdf") content.push({ type: "input_file", file_data: file.dataUrl, filename: file.filename });
+        else content.push({ type: "input_text", text: `Conteúdo do arquivo ${file.filename}:\n${Buffer.from(attachmentPayload(file), "base64").toString("utf8")}` });
       });
       input[input.length - 1] = { role: "user", content } as ResponsesInputItem;
     }
@@ -146,36 +119,21 @@ export const askCopilot = createServerFn({ method: "POST" })
     try {
       for (let round = 0; round < 5; round += 1) {
         const response = await generateResponse({
-          model: "openai/gpt-6-astra",
-          instructions,
-          input,
-          tools: COPILOT_TOOL_DEFINITIONS,
-          tool_choice: "auto",
-          max_tool_calls: 4,
+          model: "openai/gpt-6-astra", instructions, input,
+          tools: [...COPILOT_TOOL_DEFINITIONS, ...COPILOT_TRAINING_TOOL_DEFINITIONS],
+          tool_choice: "auto", max_tool_calls: 4,
         });
         const calls = response.output.filter((item) => item.type === "function_call");
-        answer = response.output.flatMap((item) =>
-          item.type === "message"
-            ? item.content.filter((part) => part.type === "output_text").map((part) => part.text)
-            : [],
-        ).join("").trim();
+        answer = response.output.flatMap((item) => item.type === "message" ? item.content.filter((part) => part.type === "output_text").map((part) => part.text) : []).join("").trim();
         if (!calls.length) break;
-
         for (const call of calls) {
           let args: unknown = {};
-          try {
-            args = JSON.parse(call.arguments) as unknown;
-          } catch {
-            args = {};
-          }
-          const result = await runCopilotTool(supabase, userId, thread.id, call.name, args);
+          try { args = JSON.parse(call.arguments) as unknown; } catch { args = {}; }
+          const result = isCopilotTrainingTool(call.name)
+            ? await prepareCopilotTrainingTool(supabase, userId, thread.id, call.name, args)
+            : await runCopilotTool(supabase, userId, thread.id, call.name, args);
           if (result.pendente_confirmacao === true) preparedActions += 1;
-          input.push({
-            type: "function_call",
-            call_id: call.call_id,
-            name: call.name,
-            arguments: call.arguments,
-          });
+          input.push({ type: "function_call", call_id: call.call_id, name: call.name, arguments: call.arguments });
           input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
         }
       }
@@ -186,11 +144,9 @@ export const askCopilot = createServerFn({ method: "POST" })
       throw new Error("Não foi possível responder agora. Tente novamente.");
     }
 
-    if (!answer) {
-      answer = preparedActions
-        ? "A alteração foi preparada. Revise o cartão na conversa e clique em “Confirmar alteração”; nada foi salvo ainda."
-        : "Não consegui concluir a solicitação. Reformule a pergunta ou informe mais detalhes.";
-    }
+    if (!answer) answer = preparedActions
+      ? "A alteração foi preparada. Revise o cartão na conversa e clique em “Confirmar alteração”; nada foi salvo ainda."
+      : "Não consegui concluir a solicitação. Reformule a pergunta ou informe mais detalhes.";
     await saveAssistantMessage(supabase, thread.id, userId, answer);
     await supabase.from("copilot_threads").update({
       updated_at: new Date().toISOString(),
@@ -202,58 +158,48 @@ export const askCopilot = createServerFn({ method: "POST" })
 /** Confirma ou cancela uma ação pendente. Permissões são recalculadas antes da escrita. */
 export const resolveCopilotAction = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d) =>
-    z.object({ actionId: z.string().uuid(), decision: z.enum(["confirm", "cancel"]) }).parse(d),
-  )
+  .inputValidator((d) => z.object({ actionId: z.string().uuid(), decision: z.enum(["confirm", "cancel"]) }).parse(d))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const { data: action, error } = await supabase.from("copilot_actions")
-      .select("id, thread_id, user_id, tool_name, arguments, summary, status, expires_at")
+    const { data: action, error } = await supabase.from("copilot_actions").select("id, thread_id, user_id, tool_name, arguments, summary, status, expires_at")
       .eq("id", data.actionId).eq("user_id", userId).maybeSingle();
     if (error || !action) throw new Error("Alteração pendente não encontrada.");
-    if (!canResolveCopilotAction(action, userId, new Date())) {
-      throw new Error("Esta alteração já foi processada ou expirou.");
-    }
-    const { data: thread, error: threadError } = await supabase.from("copilot_threads")
-      .select("id").eq("id", action.thread_id).eq("user_id", userId).maybeSingle();
+    if (!canResolveCopilotAction(action, userId, new Date())) throw new Error("Esta alteração já foi processada ou expirou.");
+    const { data: thread, error: threadError } = await supabase.from("copilot_threads").select("id").eq("id", action.thread_id).eq("user_id", userId).maybeSingle();
     if (threadError || !thread) throw new Error("Conversa não encontrada.");
 
     if (data.decision === "cancel") {
-      const { data: cancelled, error: cancelError } = await supabase.from("copilot_actions")
-        .update({ status: "cancelled", result: { cancelada: true } })
+      const { data: cancelled, error: cancelError } = await supabase.from("copilot_actions").update({ status: "cancelled", result: { cancelada: true } })
         .eq("id", action.id).eq("status", "pending").select("id").maybeSingle();
       if (cancelError || !cancelled) throw new Error("Esta alteração já foi processada e não pode ser cancelada.");
       await saveAssistantMessage(supabase, thread.id, userId, `Alteração cancelada. ${action.summary}`);
       return { ok: true, message: "Alteração cancelada." };
     }
 
-    const { data: locked, error: lockError } = await supabase.from("copilot_actions")
-      .update({ status: "executing" }).eq("id", action.id).eq("status", "pending").select("id").maybeSingle();
+    const { data: locked, error: lockError } = await supabase.from("copilot_actions").update({ status: "executing" })
+      .eq("id", action.id).eq("status", "pending").select("id").maybeSingle();
     if (lockError || !locked) throw new Error("Esta alteração já está sendo processada.");
 
-    let executed: Awaited<ReturnType<typeof applyCopilotAction>>;
+    let executed: { summary: string; result: Record<string, unknown> };
     try {
-      executed = await applyCopilotAction(supabase, userId, action.tool_name, action.arguments);
+      executed = isCopilotTrainingTool(action.tool_name)
+        ? await applyCopilotTrainingAction(supabase, userId, action.tool_name, action.arguments)
+        : await applyCopilotAction(supabase, userId, action.tool_name, action.arguments);
     } catch (executionError) {
-      const message = copilotToolErrorMessage(executionError);
-      await supabase.from("copilot_actions").update({
-        status: "failed",
-        result: { erro: message },
-      }).eq("id", action.id).eq("status", "executing");
+      const message = isCopilotTrainingTool(action.tool_name)
+        ? executionError instanceof Error ? executionError.message : "Não foi possível concluir a alteração."
+        : copilotToolErrorMessage(executionError);
+      await supabase.from("copilot_actions").update({ status: "failed", result: { erro: message } }).eq("id", action.id).eq("status", "executing");
       throw new Error(message);
     }
 
     const message = `Alteração confirmada e concluída. ${executed.summary}`;
-    const { error: confirmError } = await supabase.from("copilot_actions").update({
-      status: "completed",
-      result: executed.result as Json,
-    }).eq("id", action.id).eq("status", "executing");
+    const { error: confirmError } = await supabase.from("copilot_actions").update({ status: "completed", result: executed.result as Json })
+      .eq("id", action.id).eq("status", "executing");
     if (confirmError) return { ok: true, message: `${message} O histórico da ação não pôde ser atualizado.` };
     try {
       await saveAssistantMessage(supabase, thread.id, userId, message);
       await supabase.from("copilot_threads").update({ updated_at: new Date().toISOString() }).eq("id", thread.id);
-    } catch (historyError) {
-      console.error("copilot confirmation history", historyError);
-    }
+    } catch (historyError) { console.error("copilot confirmation history", historyError); }
     return { ok: true, message };
   });
