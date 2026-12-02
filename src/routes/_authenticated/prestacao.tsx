@@ -17,27 +17,16 @@ export const Route = createFileRoute("/_authenticated/prestacao")({
 function PrestacaoPage() {
   const [loading, setLoading] = useState(false);
 
-  const acessarPrestaContas = async () => {
+  const acessarPrestaContas = () => {
     setLoading(true);
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    // We append the access token to the URL so the target Lovable app can read it and authenticate automatically
-    // The target app needs to extract this token and set it using supabase.auth.setSession()
-    let url = "https://prestacontasms.lovable.app/auth";
-    if (session?.access_token) {
-      url += `?access_token=${session.access_token}&refresh_token=${session.refresh_token}`;
-    }
-
-    window.open(url, "_blank");
+    // Nunca coloque tokens de acesso/refresh na URL: a URL pode ficar em logs,
+    // histórico do navegador e ferramentas de análise. O sistema externo deve
+    // usar uma integração segura própria (por exemplo, um portal autenticado).
+    window.open("https://prestacontasms.lovable.app/auth", "_blank", "noopener,noreferrer");
     setLoading(false);
   };
 
-  useEffect(() => {
-    // Optionally auto-redirect when opening this page
-    // acessarPrestaContas();
-  }, []);
+  useEffect(() => {}, []);
 
   return (
     <div className="flex h-[80vh] items-center justify-center p-4">
@@ -47,26 +36,14 @@ function PrestacaoPage() {
             <Receipt className="h-8 w-8 text-primary" />
           </div>
           <CardTitle className="text-2xl">Módulo de Prestação de Contas</CardTitle>
-          <CardDescription>
-            A gestão de prestação de contas foi movida para um sistema dedicado.
-          </CardDescription>
+          <CardDescription>A gestão de prestação de contas foi movida para um sistema dedicado.</CardDescription>
         </CardHeader>
         <CardContent>
           <p className="text-sm text-muted-foreground mb-8">
-            Clique no botão abaixo para acessar o sistema. Você não precisará fazer login novamente
-            se já estiver conectado aqui.
+            Abra o sistema dedicado de prestação de contas. O acesso deve ser confirmado no portal externo.
           </p>
-          <Button
-            size="lg"
-            className="w-full h-14 text-base"
-            onClick={acessarPrestaContas}
-            disabled={loading}
-          >
-            {loading ? (
-              <Loader2 className="h-5 w-5 mr-2 animate-spin" />
-            ) : (
-              <ExternalLink className="h-5 w-5 mr-2" />
-            )}
+          <Button size="lg" className="w-full h-14 text-base" onClick={acessarPrestaContas} disabled={loading}>
+            {loading ? <Loader2 className="h-5 w-5 mr-2 animate-spin" /> : <ExternalLink className="h-5 w-5 mr-2" />}
             Acessar Presta Contas
           </Button>
         </CardContent>
